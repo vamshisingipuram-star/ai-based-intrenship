@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI-Powered Internship Recommendation Platform</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Source+Serif+4:wght@500;700&display=swap"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="page-header">
+        <h1>AI-Powered Internship Recommendation Platform</h1>
+        <p class="subtitle">
+          Discover internship opportunities tailored to your skills, education, and career goals using AI.
+        </p>
+      </header>
+
+      <p class="form-lead">
+        Build a concise profile to receive AI-matched internship domain recommendations and curated opportunities.
+      </p>
+
+      <form id="rec-form" method="post" action="/" enctype="multipart/form-data">
+        <h2 class="section-title">Build Your Profile</h2>
+
+        <div class="mode-toggle">
+          <label><input type="radio" name="input_mode" value="manual" checked /> Manual Profile</label>
+          <label><input type="radio" name="input_mode" value="resume_file" /> Resume Upload</label>
+          <label><input type="radio" name="input_mode" value="resume_image" /> Resume Image</label>
+        </div>
+
+        <div id="manual-fields">
+          <label>
+            Education Level
+            <input
+              type="text"
+              id="education"
+              name="education"
+              placeholder="B.Tech / B.Sc / Diploma"
+              value="{{ education or '' }}"
+            />
+          </label>
+
+          <label>
+            Key Technical Skills
+            <input
+              type="text"
+              id="skills"
+              name="skills"
+              placeholder="Python, Machine Learning, NLP"
+              value="{{ skills or '' }}"
+            />
+            <span class="field-hint">Example: Python, Java, Machine Learning</span>
+          </label>
+        </div>
+
+        <div id="file-fields" class="hidden">
+          <label>
+            Resume File (PDF, DOCX, TXT)
+            <input type="file" id="resume_file" name="resume_file" accept=".pdf,.docx,.txt" />
+          </label>
+        </div>
+
+        <div id="image-fields" class="hidden">
+          <label>
+            Resume Image (PNG, JPG)
+            <input type="file" id="resume_image" name="resume_image" accept="image/*" />
+          </label>
+        </div>
+
+        <button type="submit">Find Matching Internships</button>
+      </form>
+
+      <section id="result" class="result-section {% if domain %}{% else %}hidden{% endif %}">
+        <h2>Your Best-Matched Internship Domain</h2>
+        {% if input_mode in ["resume_file", "resume_image"] and insights and insights.skills %}
+          <h3>Extracted Skills</h3>
+          <p class="section-note">Detected from your resume upload.</p>
+          <ul id="extracted-skills">
+            {% for s in insights.skills %}
+              <li>{{ s }}</li>
+            {% endfor %}
+          </ul>
+        {% endif %}
+        <p class="result-lead">Based on your profile, the most suitable internship domain for you is:</p>
+        <div class="result-card">
+          <span class="result-tag">Recommended Domain</span>
+          {% if match_level %}
+            <span id="match-level" class="result-badge">{{ match_level }}</span>
+          {% endif %}
+          <p id="domain" class="result-domain">{% if domain %}{{ domain }}{% endif %}</p>
+        </div>
+
+        {% if secondary_domain %}
+          <p class="section-note">Secondary Option: <span id="secondary-domain">{{ secondary_domain }}</span></p>
+        {% endif %}
+
+        <h3>Why This Recommendation Makes Sense</h3>
+        <ul id="why">
+          {% if why %}
+            {% for item in why %}
+              <li>{{ item }}</li>
+            {% endfor %}
+          {% endif %}
+        </ul>
+
+        {% if cv_score %}
+          <h3>CV Readiness Score</h3>
+          <div class="score-card">
+            <div class="score-value" id="cv-score">{{ cv_score }}</div>
+            <div class="score-label">Overall Score</div>
+            <div class="score-grid" id="cv-breakdown">
+              {% for key, value in cv_breakdown.items() %}
+                <div class="score-item">
+                  <div class="score-metric">{{ key }}</div>
+                  <div class="score-number">{{ value }}</div>
+                </div>
+              {% endfor %}
+            </div>
+          </div>
+        {% endif %}
+
+        {% if trend %}
+          <h3>Market Trend Insight</h3>
+          <p id="trend-summary" class="section-note">{{ trend.summary }}</p>
+        {% endif %}
+
+        <h3>Suggested Skills for Career Growth</h3>
+        {% if skill_gap %}
+          {% if skill_gap.message %}
+            <p id="skill-gap-message" class="section-note">{{ skill_gap.message }}</p>
+          {% endif %}
+          <div class="skill-grid">
+            <div>
+              <h4 class="skill-subtitle">Core Skills</h4>
+              <ul id="missing-essential">
+                {% if skill_gap.core|length == 0 %}
+                  <li>None needed at this time.</li>
+                {% else %}
+                  {% for s in skill_gap.core %}
+                    <li>{{ s }}</li>
+                  {% endfor %}
+                {% endif %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Tools &amp; Frameworks</h4>
+              <ul id="missing-nice">
+                {% set tools_list = skill_gap.tools if skill_gap.tools is defined else skill_gap.supporting %}
+                {% if tools_list|length == 0 %}
+                  <li>Practice domain tooling with guided implementation tasks.</li>
+                {% else %}
+                  {% for s in tools_list %}
+                    <li>{{ s }}</li>
+                  {% endfor %}
+                {% endif %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Advanced Skills</h4>
+              <ul id="missing-advanced">
+                {% if skill_gap.advanced|length == 0 %}
+                  <li>No advanced skills suggested yet.</li>
+                {% else %}
+                  {% for s in skill_gap.advanced %}
+                    <li>{{ s }}</li>
+                  {% endfor %}
+                {% endif %}
+              </ul>
+            </div>
+          </div>
+        {% endif %}
+
+        {% if roadmap %}
+          <h3>Career Growth Roadmap</h3>
+          <div class="roadmap-card">
+            <p id="roadmap-what" class="roadmap-item"><strong>Next Focus:</strong> {{ roadmap.what }}</p>
+            <p id="roadmap-why" class="roadmap-item"><strong>Why It Matters:</strong> {{ roadmap.why }}</p>
+            <p id="roadmap-how" class="roadmap-item"><strong>Employability Impact:</strong> {{ roadmap.how }}</p>
+          </div>
+        {% endif %}
+
+        {% if mentor %}
+          <h3>Suggested Skills for Career Growth</h3>
+          <div class="skill-grid">
+            <div>
+              <h4 class="skill-subtitle">Core Technical Skills</h4>
+              <ul>
+                {% for s in mentor.extra_skills.core %}
+                  <li>{{ s }}</li>
+                {% else %}
+                  <li>None required right now.</li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Tools &amp; Frameworks</h4>
+              <ul>
+                {% for s in mentor.extra_skills.tools %}
+                  <li>{{ s }}</li>
+                {% else %}
+                  <li>None required right now.</li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Supporting Knowledge</h4>
+              <ul>
+                {% for s in mentor.extra_skills.supporting %}
+                  <li>{{ s }}</li>
+                {% else %}
+                  <li>No supporting gaps detected.</li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Soft Skills</h4>
+              <ul>
+                {% for s in mentor.extra_skills.soft %}
+                  <li>{{ s }}</li>
+                {% else %}
+                  <li>None required right now.</li>
+                {% endfor %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Advanced Skills</h4>
+              <ul>
+                {% for s in mentor.extra_skills.advanced %}
+                  <li>{{ s }}</li>
+                {% else %}
+                  <li>None required right now.</li>
+                {% endfor %}
+              </ul>
+            </div>
+          </div>
+
+          <h3>Complete Learning Roadmap</h3>
+          {% for stage, topics in mentor.roadmap.items() %}
+            <div class="roadmap-card">
+              <p class="roadmap-item"><strong>{{ stage }}</strong></p>
+              <ul>
+                {% for topic in topics %}
+                  <li>{{ topic }}</li>
+                {% endfor %}
+              </ul>
+              <p class="roadmap-item"><strong>Recommended Videos:</strong></p>
+              <ul>
+                {% for resource in mentor.resources.get(stage, []) %}
+                  <li>
+                    {{ resource.title }} - {{ resource.platform }}
+                    {% if resource.link %}
+                      <a class="opportunity-cta" href="{{ resource.link }}" target="_blank" rel="noopener">Search</a>
+                    {% endif %}
+                  </li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endfor %}
+
+          <h3>Projects</h3>
+          <div class="skill-grid">
+            <div>
+              <h4 class="skill-subtitle">Beginner</h4>
+              <p>{{ mentor.projects.get("Beginner", "") }}</p>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Intermediate</h4>
+              <p>{{ mentor.projects.get("Intermediate", "") }}</p>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Advanced</h4>
+              <p>{{ mentor.projects.get("Advanced", "") }}</p>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Industry-Level</h4>
+              <p>{{ mentor.projects.get("Industry-Level", "") }}</p>
+            </div>
+          </div>
+
+          <h3>3-Month Study Plan</h3>
+          <div class="skill-grid">
+            {% for month, weeks in mentor.timeline.items() %}
+              <div>
+                <h4 class="skill-subtitle">{{ month }}</h4>
+                <ul>
+                  {% for week in weeks %}
+                    <li>{{ week }}</li>
+                  {% endfor %}
+                </ul>
+              </div>
+            {% endfor %}
+          </div>
+
+          <details class="roadmap-card">
+            <summary>Strict Output Format (Text)</summary>
+            <pre>{{ mentor.mentor_text }}</pre>
+          </details>
+        {% endif %}
+
+        {% if improvements %}
+          <h3>Resume Improvement Insights</h3>
+          <div class="skill-grid">
+            <div>
+              <h4 class="skill-subtitle">Resume-Level</h4>
+              <ul id="improve-resume">
+                {% if improvements.resume_level|length == 0 %}
+                  <li>No resume structure gaps detected.</li>
+                {% else %}
+                  {% for s in improvements.resume_level %}
+                    <li>{{ s }}</li>
+                  {% endfor %}
+                {% endif %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Skill-Level</h4>
+              <ul id="improve-skills">
+                {% if improvements.skill_level|length == 0 %}
+                  <li>No immediate skill gaps detected.</li>
+                {% else %}
+                  {% for s in improvements.skill_level %}
+                    <li>{{ s }}</li>
+                  {% endfor %}
+                {% endif %}
+              </ul>
+            </div>
+            <div>
+              <h4 class="skill-subtitle">Project-Level</h4>
+              <ul id="improve-projects">
+                {% if improvements.project_level|length == 0 %}
+                  <li>No project gaps detected.</li>
+                {% else %}
+                  {% for s in improvements.project_level %}
+                    <li>{{ s }}</li>
+                  {% endfor %}
+                {% endif %}
+              </ul>
+            </div>
+          </div>
+        {% endif %}
+
+        {% if interview_prep %}
+          <h3>Interview Preparation Module</h3>
+          <div class="roadmap-card">
+            <p class="roadmap-item"><strong>Technical Questions</strong></p>
+            <ul>
+              {% for item in interview_prep.technical_questions %}
+                <li><strong>{{ item.question }}</strong> — {{ item.guidance }}</li>
+              {% endfor %}
+            </ul>
+            <p class="roadmap-item"><strong>Coding Problems</strong></p>
+            <ul>
+              {% for item in interview_prep.coding_problems %}
+                <li><strong>{{ item.question }}</strong> — {{ item.guidance }}</li>
+              {% endfor %}
+            </ul>
+            <p class="roadmap-item"><strong>Behavioral Questions</strong></p>
+            <ul>
+              {% for item in interview_prep.behavioral_questions %}
+                <li><strong>{{ item.question }}</strong> — {{ item.guidance }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+
+        <h3>Explore Internship Opportunities</h3>
+        <p class="section-note">
+          Below are relevant internship opportunities sourced from trusted professional platforms.
+        </p>
+        <div id="links">
+          {% if opportunities %}
+            {% for opp in opportunities %}
+              <div class="link-item">
+                <div class="opportunity-title">{{ opp.title }}</div>
+                <div class="opportunity-meta">Platform: {{ opp.platform }}</div>
+                {% if opp.reason %}
+                  <div class="opportunity-reason">{{ opp.reason }}</div>
+                {% endif %}
+                <a class="opportunity-cta" href="{{ opp.url }}" target="_blank" rel="noopener">View &amp; Apply</a>
+              </div>
+            {% endfor %}
+          {% endif %}
+        </div>
+
+        <div class="report-actions">
+          <button id="download-report" type="button">Download PDF Report</button>
+          <button id="download-career-report" type="button">Download Career Report</button>
+          <span id="report-success" class="section-note hidden">Report downloaded successfully.</span>
+        </div>
+      </section>
+
+      <section id="error" class="error {% if error %}{% else %}hidden{% endif %}">{{ error }}</section>
+
+      <footer class="page-footer">
+        This platform provides AI-based recommendations and redirects users to official internship application pages.
+        We do not host or modify job postings.
+      </footer>
+    </main>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>
