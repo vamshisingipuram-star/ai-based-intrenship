@@ -13,25 +13,65 @@ from flask import Flask, jsonify, render_template, request, send_file
 from urllib.parse import quote_plus, urlparse
 import time
 from dataclasses import dataclass
+from datetime import datetime
 
-from ml_model import (
-    map_education_level,
-    normalize_education,
-    normalize_skills,
-    predict_top_domains,
-    predict_top_domains_json,
-    predict_multi_label_domains_json,
-    train_model,
-)
-from resume_intelligence import (
-    ResumeProcessingError,
-    parse_resume_text,
-    resume_improvements,
-    score_cv,
-    extract_text_from_upload,
-    extract_text_from_image_upload,
-    ResumeInsights,
-)
+try:
+    from ml_model import (
+        map_education_level,
+        normalize_education,
+        normalize_skills,
+        predict_top_domains,
+        predict_top_domains_json,
+        predict_multi_label_domains_json,
+        train_model,
+    )
+    from resume_intelligence import (
+        ResumeProcessingError,
+        parse_resume_text,
+        build_structured_profile,
+        resume_improvements,
+        score_cv,
+        extract_text_from_upload,
+        extract_text_from_image_upload,
+        ResumeInsights,
+    )
+    from career_intelligence import (
+        CareerIntelligenceEngine,
+        extract_skills_from_text,
+        internshala_search_urls,
+        internship_search_links,
+        normalize_skill_list as ci_normalize_skill_list,
+        normalize_skill_text as ci_normalize_skill_text,
+    )
+except ModuleNotFoundError:
+    # Support package-style imports (e.g., `from src.app import app`).
+    from .ml_model import (
+        map_education_level,
+        normalize_education,
+        normalize_skills,
+        predict_top_domains,
+        predict_top_domains_json,
+        predict_multi_label_domains_json,
+        train_model,
+    )
+    from .resume_intelligence import (
+        ResumeProcessingError,
+        parse_resume_text,
+        build_structured_profile,
+        resume_improvements,
+        score_cv,
+        extract_text_from_upload,
+        extract_text_from_image_upload,
+        ResumeInsights,
+    )
+    from .career_intelligence import (
+        CareerIntelligenceEngine,
+        extract_skills_from_text,
+        internshala_search_urls,
+        internship_search_links,
+        normalize_skill_list as ci_normalize_skill_list,
+        normalize_skill_text as ci_normalize_skill_text,
+    )
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 app = Flask(
@@ -67,6 +107,36 @@ def _build_skill_keywords(df: pd.DataFrame) -> list[str]:
 
 
 SKILL_KEYWORDS = _build_skill_keywords(_df)
+
+DOMAIN_SKILL_DATABASE = {
+    "Data Analytics": {
+        "required": ["sql", "python", "statistics", "power bi", "excel", "pandas"],
+        "core": ["sql", "python", "statistics", "excel"],
+        "advanced": ["power bi", "pandas"],
+    },
+    "Software Development": {
+        "required": ["java", "data structures", "algorithms", "git", "oop", "api development"],
+        "core": ["java", "data structures", "algorithms", "oop"],
+        "advanced": ["git", "api development"],
+    },
+    "Data Science": {
+        "required": ["python", "machine learning", "pandas", "numpy", "statistics", "deep learning"],
+        "core": ["python", "pandas", "numpy", "statistics"],
+        "advanced": ["machine learning", "deep learning"],
+    },
+}
+
+DOMAIN_MARKET_METADATA = {
+    "Data Analytics": {"demand": "High Demand", "growth_outlook": "Strong Growth"},
+    "Software Development": {"demand": "Stable Demand", "growth_outlook": "Consistent Growth"},
+    "Data Science": {"demand": "Emerging Field", "growth_outlook": "Accelerating Growth"},
+}
+
+EDUCATION_RELEVANCE = {
+    "Data Analytics": ["b.tech", "bsc", "mca", "msc", "statistics", "computer"],
+    "Software Development": ["b.tech", "b.e", "bca", "mca", "computer", "software"],
+    "Data Science": ["b.tech", "bsc", "msc", "m.tech", "ai", "data science", "computer"],
+}
 
 PIPELINE_EXTRA_SKILLS = [
     "python",
@@ -169,7 +239,11 @@ PLATFORM_SOURCES = [
     },
     {
         "name": "Internshala",
-        "base_url": "https://internshala.com/internships/keywords-{query}",
+        "base_url": "https://internshala.com/internships/{query}-internship",
+    },
+    {
+        "name": "Indeed",
+        "base_url": "https://www.indeed.com/jobs?q={query}",
     },
 ]
 
@@ -186,6 +260,8 @@ MARKET_DEMAND = {
     "Cloud Engineering": 0.76,
     "AI / ML": 0.82,
 }
+
+CAREER_ENGINE = CareerIntelligenceEngine(_domain_skill_map, MARKET_DEMAND)
 
 DOMAIN_EDU_RELEVANCE = {
     "Software Development": {"Undergraduate", "Postgraduate", "Diploma"},
@@ -1207,29 +1283,22 @@ def _clean_text(value: str) -> str:
 
 
 def _standardize_skills(skills: str) -> list[str]:
-    raw_skills = normalize_skills(skills)
-    synonym_map = {
-        "ml": "machine learning",
-        "nlp": "natural language processing",
-        "ai": "artificial intelligence",
-        "js": "javascript",
-        "py": "python",
-    }
-    standardized = []
-    for skill in raw_skills:
-        normalized = synonym_map.get(skill, skill)
-        if normalized and normalized not in standardized:
-            standardized.append(normalized)
-    return standardized
+    standardized = ci_normalize_skill_text(skills)
+    if standardized:
+        return standardized
+    return normalize_skills(skills)
 
 
 def _normalize_skill_list(skills: list[str]) -> list[str]:
-    normalized = []
+    normalized = ci_normalize_skill_list(skills)
+    if normalized:
+        return normalized
+    fallback: list[str] = []
     for skill in skills:
         cleaned = (skill or "").strip().lower()
-        if cleaned and cleaned not in normalized:
-            normalized.append(cleaned)
-    return normalized
+        if cleaned and cleaned not in fallback:
+            fallback.append(cleaned)
+    return fallback
 
 
 def _skill_matches(user_skill: str, target_skill: str) -> bool:
@@ -1960,22 +2029,13 @@ def _extract_resume_text_for_pipeline(req) -> tuple[str, str, list[str]]:
 
 
 def _extract_skills_from_resume_text(text: str) -> list[str]:
-    lowered = (text or "").lower()
-    normalized = re.sub(r"[^a-z0-9+.#/\s-]", " ", lowered)
-    found: list[str] = []
-    for keyword in PIPELINE_SKILL_DICTIONARY:
-        if not keyword:
-            continue
-        if re.fullmatch(r"[a-z0-9]+", keyword):
-            if re.search(r"\b" + re.escape(keyword) + r"\b", normalized):
-                found.append(keyword)
-        elif keyword in normalized:
-            found.append(keyword)
-
-    standardized = _normalize_skill_list(_standardize_skills(", ".join(found)))
+    extracted = extract_skills_from_text(text, PIPELINE_SKILL_DICTIONARY)
+    standardized = _normalize_skill_list(extracted)
     if standardized:
         return standardized
 
+    lowered = (text or "").lower()
+    normalized = re.sub(r"[^a-z0-9+.#/\s-]", " ", lowered)
     tokens = re.findall(r"[a-z][a-z0-9+.#-]{2,}", normalized)
     token_counts = Counter(token for token in tokens if token not in PIPELINE_TOKEN_STOPWORDS)
     fallback = [token for token, _ in token_counts.most_common(8)]
@@ -1985,6 +2045,332 @@ def _extract_skills_from_resume_text(text: str) -> list[str]:
     if tokens:
         return list(dict.fromkeys(tokens[:5]))
     return ["problem solving", "communication", "team collaboration"]
+
+
+def _safe_unique(items: list[str]) -> list[str]:
+    normalized = ci_normalize_skill_list(items)
+    if normalized:
+        return normalized
+    unique: list[str] = []
+    for item in items:
+        cleaned = (item or "").strip().lower()
+        if cleaned and cleaned not in unique:
+            unique.append(cleaned)
+    return unique
+
+
+def _domain_overlap_profile(skills: list[str]) -> tuple[str, dict[str, list[str]]]:
+    normalized = _safe_unique(skills)
+    best_domain = "Software Development"
+    best_score = -1
+    overlaps: dict[str, list[str]] = {}
+    for domain, skill_pack in DOMAIN_SKILL_DATABASE.items():
+        required_skills = skill_pack.get("required", [])
+        hit = [req for req in required_skills if any(_skill_matches(s, req) for s in normalized)]
+        overlaps[domain] = hit
+        if len(hit) > best_score:
+            best_score = len(hit)
+            best_domain = domain
+    return best_domain, overlaps
+
+
+def _score_cv_from_profile(profile: dict[str, object], domain: str) -> int:
+    skills = profile.get("skills", []) if isinstance(profile.get("skills", []), list) else []
+    projects = profile.get("projects", []) if isinstance(profile.get("projects", []), list) else []
+    education = str(profile.get("education", "")).lower()
+
+    skill_score = min(55, len(skills) * 5)
+    project_score = 25 if projects else 12
+    if len(projects) >= 2:
+        project_score = 30
+
+    relevance_terms = EDUCATION_RELEVANCE.get(domain, [])
+    education_score = 15 if any(term in education for term in relevance_terms) else 8
+    total = min(100, skill_score + project_score + education_score)
+    return max(45, total)
+
+
+def _skill_alignment_for_domain(domain: str, user_skills: list[str]) -> dict[str, object]:
+    skill_pack = DOMAIN_SKILL_DATABASE.get(domain, DOMAIN_SKILL_DATABASE["Software Development"])
+    required_skills = _safe_unique(skill_pack.get("required", []))
+    core_skills = _safe_unique(skill_pack.get("core", []))
+    advanced_skills = _safe_unique(skill_pack.get("advanced", []))
+
+    semantic_gap = CAREER_ENGINE.skill_gap(domain, user_skills)
+    matching_skills = semantic_gap.get("matching_skills", []) if isinstance(semantic_gap.get("matching_skills", []), list) else []
+    missing_skills = semantic_gap.get("missing_skills", []) if isinstance(semantic_gap.get("missing_skills", []), list) else []
+
+    total_required = len(required_skills) or 1
+    total_matching = len(matching_skills)
+    total_missing = len(missing_skills)
+    match_percentage = int(semantic_gap.get("match_percentage", 0))
+    readiness_level = str(semantic_gap.get("readiness_level", "Beginner"))
+
+    core_missing = [skill for skill in missing_skills if skill in core_skills]
+    advanced_missing = [skill for skill in missing_skills if skill in advanced_skills]
+    if not advanced_missing:
+        advanced_missing = [skill for skill in missing_skills if skill not in core_missing]
+
+    return {
+        "required_skills": required_skills,
+        "matching_skills": matching_skills,
+        "missing_skills": missing_skills,
+        "core_missing_skills": core_missing,
+        "advanced_missing_skills": advanced_missing,
+        "skill_analysis": {
+            "total_required_skills": len(required_skills),
+            "matching_skills_count": total_matching,
+            "missing_skills_count": total_missing,
+            "match_percentage": match_percentage,
+            "raw_match_percentage": int(semantic_gap.get("raw_match_percentage", match_percentage)),
+            "readiness_level": readiness_level,
+        },
+    }
+
+
+def _suggested_skills_for_domain(domain: str, extracted_skills: list[str]) -> list[str]:
+    analysis = _skill_alignment_for_domain(domain, extracted_skills)
+    missing = analysis.get("missing_skills", [])
+    if isinstance(missing, list) and missing:
+        return missing
+    return ["portfolio optimization", "interview problem solving"]
+
+
+def _career_roadmap_three_stage(
+    domain: str, core_missing_skills: list[str], advanced_missing_skills: list[str]
+) -> dict[str, list[str]]:
+    core_targets = _safe_unique(core_missing_skills)
+    advanced_targets = _safe_unique(advanced_missing_skills)
+    base = core_targets + advanced_targets
+    if not base:
+        base = ["project execution", "interview preparation"]
+
+    foundation = [
+        f"Master {base[0]} fundamentals through focused daily exercises.",
+        f"Revise {domain.lower()} concepts and document notes for quick revision.",
+    ]
+    practice = [
+        f"Build 2 mini projects that apply {base[min(1, len(base) - 1)]} in real workflows.",
+        "Publish project READMEs with problem statement, approach, and measurable outcomes.",
+    ]
+    internship_preparation = [
+        f"Create a portfolio project combining {base[0]} and {base[min(1, len(base) - 1)]}.",
+        f"Tailor resume bullets to {domain.lower()} internship expectations and quantify impact.",
+        f"Apply to {domain.lower()} internship roles weekly and practice interview walkthroughs.",
+    ]
+    return {
+        "Foundation": foundation[:2],
+        "Practice": practice[:2],
+        "Internship Preparation": internship_preparation[:3],
+    }
+
+
+def _flatten_career_roadmap(career_roadmap: dict[str, list[str]]) -> list[str]:
+    ordered: list[str] = []
+    for key in ("Foundation", "Practice", "Internship Preparation", "foundation", "practice", "internship_ready"):
+        steps = career_roadmap.get(key, []) if isinstance(career_roadmap, dict) else []
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if step and step not in ordered:
+                ordered.append(step)
+    return ordered
+
+
+def _internship_links_for_domain(domain: str) -> list[dict[str, str]]:
+    return internship_search_links(domain)
+
+
+def _internship_recommendations(domain: str, extracted_skills: list[str], suggested_skills: list[str]) -> list[dict[str, object]]:
+    fit_skills = extracted_skills[:3] if extracted_skills else ["technical fundamentals"]
+    strengthen = suggested_skills[:2] if suggested_skills else ["project execution"]
+    return [
+        {
+            "role": f"{domain} Intern",
+            "why_fit": f"Current profile already reflects {', '.join(fit_skills)}.",
+            "focus_before_applying": strengthen,
+            "links": _internship_links_for_domain(domain)[:2],
+        }
+    ]
+
+
+def _resume_summary(profile: dict[str, object], domain: str) -> str:
+    skills = profile.get("skills", []) if isinstance(profile.get("skills", []), list) else []
+    projects = profile.get("projects", []) if isinstance(profile.get("projects", []), list) else []
+    education = str(profile.get("education", "")).strip()
+    skill_preview = ", ".join(skills[:4]) if skills else "technical fundamentals"
+    project_count = len(projects) if projects else 0
+    return (
+        f"Candidate with {education} and strengths in {skill_preview}. "
+        f"Resume shows {project_count} project highlights aligned toward {domain.lower()} internships."
+    )
+
+
+def _domain_demand_score(domain: str) -> int:
+    demand = DOMAIN_MARKET_METADATA.get(domain, {}).get("demand", "Stable Demand")
+    if demand == "High Demand":
+        return 90
+    if demand == "Emerging Field":
+        return 78
+    return 70
+
+
+def _domain_comparison_matrix(user_skills: list[str]) -> list[dict[str, object]]:
+    ranked: list[dict[str, object]] = []
+    for domain, pack in DOMAIN_SKILL_DATABASE.items():
+        required = _safe_unique(pack.get("required", []))
+        matching = [skill for skill in required if any(_skill_matches(user, skill) for user in user_skills)]
+        match_score = int(round((len(matching) / max(1, len(required))) * 100))
+        meta = DOMAIN_MARKET_METADATA.get(domain, {"demand": "Stable Demand", "growth_outlook": "Consistent Growth"})
+        ranked.append(
+            {
+                "domain": domain,
+                "skill_match_score": match_score,
+                "matching_skills": matching,
+                "market_demand_classification": meta["demand"],
+                "growth_outlook": meta["growth_outlook"],
+            }
+        )
+    ranked.sort(key=lambda row: int(row["skill_match_score"]), reverse=True)
+    return ranked[:3]
+
+
+def _resume_quality_analyzer(resume_text: str, extracted_skills: list[str], projects: list[str]) -> tuple[int, list[str], dict[str, object]]:
+    text = (resume_text or "").lower()
+    achievement_hits = len(re.findall(r"\b\d+%|\b\d+\+|\b\d+\s*(users|clients|records|projects|models|days)\b", text))
+    technical_keyword_hits = sum(1 for skill in extracted_skills if skill in text)
+    project_count = len(projects)
+    github_present = ("github.com" in text) or ("github" in text)
+    formatting_markers = sum(
+        1 for marker in ["education", "skills", "projects", "experience", "certifications"] if marker in text
+    )
+
+    score = 0
+    score += min(25, achievement_hits * 8)
+    score += min(25, technical_keyword_hits * 4)
+    score += min(20, project_count * 8)
+    score += 15 if github_present else 5
+    score += min(15, formatting_markers * 3)
+    score = max(35, min(100, score))
+
+    feedback: list[str] = []
+    if achievement_hits < 2:
+        feedback.append("Add quantified impact metrics in project bullets (speed, accuracy, scale, or business outcome).")
+    if technical_keyword_hits < 4:
+        feedback.append("Expand technical keyword coverage with tools/frameworks aligned to target internships.")
+    if project_count < 2:
+        feedback.append("Increase portfolio depth with at least two domain-relevant projects.")
+    if not github_present:
+        feedback.append("Include a GitHub profile and repository links for technical validation.")
+    if formatting_markers < 3:
+        feedback.append("Improve section structure with clear headings for Education, Skills, Projects, and Experience.")
+    if not feedback:
+        feedback.append("Resume quality is strong; next improvement is sharper achievement quantification per project.")
+
+    details = {
+        "measurable_achievements_detected": achievement_hits,
+        "technical_keywords_detected": technical_keyword_hits,
+        "project_count": project_count,
+        "github_mentioned": github_present,
+        "formatting_completeness_score": min(100, formatting_markers * 20),
+    }
+    return score, feedback, details
+
+
+def _project_strength_analyzer(projects: list[str], extracted_skills: list[str], resume_text: str) -> tuple[str, int]:
+    text = (resume_text or "").lower()
+    project_count = len(projects)
+    diverse_stack = len(_safe_unique(extracted_skills))
+    backend_hits = any(token in text for token in ["flask", "django", "fastapi", "spring", "node", "api", "backend"])
+    frontend_hits = any(token in text for token in ["react", "html", "css", "frontend", "ui"])
+    database_hits = any(token in text for token in ["sql", "mysql", "postgresql", "mongodb", "database"])
+    stack_coverage = sum([1 if backend_hits else 0, 1 if frontend_hits else 0, 1 if database_hits else 0])
+
+    score = min(40, project_count * 12) + min(30, diverse_stack * 3) + (stack_coverage * 10)
+    score = max(25, min(100, score))
+    if project_count >= 3 and stack_coverage >= 2 and score >= 75:
+        return "Industry-Ready", score
+    if project_count >= 2 and score >= 50:
+        return "Intermediate", score
+    return "Basic", score
+
+
+def _market_alignment_score(domain: str, extracted_skills: list[str]) -> int:
+    required = DOMAIN_SKILL_DATABASE.get(domain, DOMAIN_SKILL_DATABASE["Software Development"]).get("required", [])
+    overlap = len([skill for skill in required if any(_skill_matches(user, skill) for user in extracted_skills)])
+    overlap_score = int(round((overlap / max(1, len(required))) * 100))
+    demand_score = _domain_demand_score(domain)
+    return int(round((0.55 * overlap_score) + (0.45 * demand_score)))
+
+
+def _internship_readiness_index(
+    skill_match_score: int, project_strength_score: int, resume_quality_score: int, market_alignment_score: int
+) -> tuple[int, str]:
+    composite = int(
+        round(
+            (skill_match_score * 0.40)
+            + (project_strength_score * 0.25)
+            + (resume_quality_score * 0.15)
+            + (market_alignment_score * 0.20)
+        )
+    )
+    if composite >= 75:
+        level = "Internship Ready"
+    elif composite >= 55:
+        level = "Nearly Ready"
+    else:
+        level = "Skill Development Required"
+    return max(0, min(100, composite)), level
+
+
+def _listing_match_label(score: int) -> str:
+    if score >= 70:
+        return "Strong Fit"
+    if score >= 45:
+        return "Good Fit"
+    return "Stretch Role"
+
+
+def _internship_recommendations_with_match(
+    domain: str, extracted_skills: list[str], links: list[dict[str, str]]
+) -> list[dict[str, object]]:
+    required = DOMAIN_SKILL_DATABASE.get(domain, DOMAIN_SKILL_DATABASE["Software Development"]).get("required", [])
+    overlap = [skill for skill in required if any(_skill_matches(user, skill) for user in extracted_skills)]
+    score = int(round((len(overlap) / max(1, len(required))) * 100))
+    label = _listing_match_label(score)
+    recommendations: list[dict[str, object]] = []
+    for link in links:
+        recommendations.append(
+            {
+                "platform": link.get("platform", ""),
+                "title": link.get("title", f"{domain} Intern"),
+                "url": link.get("url", ""),
+                "match_score": score,
+                "match_label": label,
+                "skill_overlap": overlap[:4],
+            }
+        )
+    return recommendations
+
+
+def _career_trajectory_prediction(domain: str, readiness_level: str, project_strength_level: str) -> list[str]:
+    if domain == "Data Analytics":
+        if readiness_level == "Internship Ready":
+            return ["Data Analyst Intern", "Business Intelligence Analyst", "Analytics Consultant"]
+        if project_strength_level == "Intermediate":
+            return ["Junior Data Analyst", "Reporting Analyst", "Data Analyst Intern"]
+        return ["Analytics Trainee", "Data Intern", "Junior Reporting Analyst"]
+    if domain == "Data Science":
+        if readiness_level == "Internship Ready":
+            return ["Data Science Intern", "Machine Learning Engineer", "Applied AI Specialist"]
+        if project_strength_level == "Intermediate":
+            return ["Junior Data Scientist", "ML Associate", "Data Science Intern"]
+        return ["AI Trainee", "Data Science Intern", "ML Support Engineer"]
+    if readiness_level == "Internship Ready":
+        return ["Software Development Intern", "Software Engineer", "Backend Engineer"]
+    if project_strength_level == "Intermediate":
+        return ["Junior Developer", "Software Intern", "API Developer"]
+    return ["Software Trainee", "Intern Developer", "Junior Application Developer"]
 
 
 def _predict_domain_and_confidence(skills: list[str], resume_text: str) -> tuple[str, float]:
@@ -2238,13 +2624,15 @@ def _internship_links_for_roles(roles: list[str]) -> list[dict[str, str]]:
                 "url": f"https://www.linkedin.com/jobs/search/?keywords={quote_plus(query)}",
             }
         )
-        links.append(
-            {
-                "platform": "Internshala",
-                "role": role,
-                "url": f"https://internshala.com/internships/keywords-{quote_plus(query).replace('+', '-')}",
-            }
-        )
+        for item in internshala_search_urls(role, min_results=2):
+            links.append(
+                {
+                    "platform": "Internshala",
+                    "role": role,
+                    "url": item.get("url", ""),
+                    "apply_link": item.get("apply_link", item.get("url", "")),
+                }
+            )
     return links
 
 
@@ -2429,77 +2817,64 @@ def _rank_domains(
     top_n: int = 4,
 ) -> list[dict[str, float]]:
     dominant_cluster, dominant_confidence, _cluster_scores = _cluster_match_info(skills)
+    semantic_ranked = CAREER_ENGINE.rank_domains(skills)
+    semantic_map = {str(item["domain"]): item for item in semantic_ranked}
     candidate_count = max(top_n, len(domain_skill_map))
-    candidates = predict_top_domains(model, education_text, " ".join(skills), top_n=candidate_count)
+    model_candidates = predict_top_domains(model, education_text, " ".join(skills), top_n=candidate_count)
+    if not model_candidates:
+        model_candidates = [(item["domain"], float(item["final_score"])) for item in semantic_ranked]
+
     ranked: list[dict[str, float]] = []
-    for domain, model_score in candidates:
-        skill_score = _skill_relevance(domain_skill_map, domain, skills)
-        edu_score = _education_relevance(domain, education_level)
-        market_score = MARKET_DEMAND.get(domain, 0.6)
-        growth_score = GROWTH_POTENTIAL.get(domain, 0.6)
-        cluster_score = _domain_cluster_relevance(domain, dominant_cluster)
-        user_overlap_ratio = _user_skill_overlap_ratio(domain_skill_map, domain, skills)
-        cluster_boost = 0.0
-        cluster_override = False
-        if dominant_confidence >= CLUSTER_OVERRIDE_THRESHOLD:
-            if cluster_score > 0:
-                cluster_boost = 0.22 * dominant_confidence
-                cluster_boost += 0.10 * _preferred_domain_boost(domain, dominant_cluster)
-                cluster_override = True
-            else:
-                cluster_boost = -0.15 * dominant_confidence
-        final_score = (
-            (0.32 * skill_score)
-            + (0.18 * edu_score)
-            + (MARKET_DEMAND_WEIGHT * market_score)
-            + (0.10 * growth_score)
-            + (0.18 * float(model_score))
-            + cluster_boost
+    seen: set[str] = set()
+    for domain, model_score in model_candidates:
+        domain_name = str(domain)
+        if domain_name in seen:
+            continue
+        seen.add(domain_name)
+        semantic = semantic_map.get(
+            domain_name,
+            {
+                "keyword_match_score": 0.0,
+                "embedding_similarity": 0.0,
+                "market_score": MARKET_DEMAND.get(domain_name, 0.65),
+                "final_score": 0.0,
+            },
         )
+        keyword_score = float(semantic.get("keyword_match_score", 0.0))
+        embedding_score = float(semantic.get("embedding_similarity", 0.0))
+        market_score = float(semantic.get("market_score", MARKET_DEMAND.get(domain_name, 0.65)))
+        hybrid_score = (keyword_score * 0.5) + (embedding_score * 0.3) + (market_score * 0.2)
+        edu_score = _education_relevance(domain_name, education_level)
+        user_overlap_ratio = _user_skill_overlap_ratio(domain_skill_map, domain_name, skills)
         ranked.append(
             {
-                "domain": domain,
-                "final_score": final_score,
-                "model_score": model_score,
-                "skill_score": skill_score,
+                "domain": domain_name,
+                "final_score": hybrid_score,
+                "model_score": float(model_score),
+                "skill_score": keyword_score,
+                "embedding_score": embedding_score,
                 "edu_score": edu_score,
                 "market_score": market_score,
-                "growth_score": growth_score,
-                "cluster_score": cluster_score,
-                "cluster_override": cluster_override,
+                "growth_score": GROWTH_POTENTIAL.get(domain_name, 0.6),
+                "cluster_score": _domain_cluster_relevance(domain_name, dominant_cluster),
+                "cluster_override": False,
                 "dominant_cluster": dominant_cluster,
                 "dominant_cluster_confidence": dominant_confidence,
                 "user_overlap_ratio": user_overlap_ratio,
+                "consistency_adjusted": False,
+                "single_skill_override": False,
             }
         )
+
     ranked.sort(key=lambda x: x["final_score"], reverse=True)
+    if not ranked:
+        return ranked
 
-    strong_single_skill = len(skills) == 1 and dominant_confidence >= CLUSTER_OVERRIDE_THRESHOLD
-    if strong_single_skill:
-        filtered = _filter_domains_by_cluster(ranked, dominant_cluster)
-        if filtered:
-            ranked = filtered
-        else:
-            fallback_domain = _choose_cluster_fallback_domain(ranked, dominant_cluster, domain_skill_map)
-            ranked = [row for row in ranked if row["domain"] == fallback_domain] or ranked[:1]
-        if ranked:
-            ranked[0]["single_skill_override"] = True
+    if ranked[0]["user_overlap_ratio"] < DOMAIN_OVERLAP_MIN and len(ranked) > 1:
+        reranked = sorted(ranked, key=lambda x: (x["skill_score"], x["embedding_score"], x["final_score"]), reverse=True)
+        ranked = reranked
+        ranked[0]["consistency_adjusted"] = True
 
-    if ranked and ranked[0]["user_overlap_ratio"] < DOMAIN_OVERLAP_MIN:
-        ranked = sorted(
-            ranked,
-            key=lambda x: (x["user_overlap_ratio"], x["skill_score"], x["final_score"]),
-            reverse=True,
-        )
-        if dominant_cluster:
-            clustered = _filter_domains_by_cluster(ranked, dominant_cluster)
-            if clustered:
-                ranked = clustered
-        technical_ranked = [item for item in ranked if _is_technical_domain(item["domain"])]
-        if technical_ranked:
-            ranked = technical_ranked
-        if ranked:
-            ranked[0]["consistency_adjusted"] = True
     return ranked
 
 
@@ -2510,78 +2885,72 @@ def _build_opportunities(domain: str, tier: str, specialization: str, skills: li
     if cached and now - cached[0] < CACHE_TTL_SECONDS:
         return cached[1]
 
-    domain_tokens = [domain]
-    cluster_key, _confidence, _scores = _cluster_match_info(skills)
-    cluster = SKILL_DOMAIN_CLUSTERS.get(cluster_key, {})
-    for label in cluster.get("priority_domains", []):
-        if label not in domain_tokens:
-            domain_tokens.append(label)
-    query_terms = [
-        f"{domain_tokens[0]} intern",
-        f"{domain_tokens[0]} internship",
-        f"{domain_tokens[min(1, len(domain_tokens)-1)]} internship",
-    ]
+    reason = _opportunity_reason(domain, specialization, skills)
+    base_score = _opportunity_score(domain, tier, skills)
+    final: list[dict[str, str]] = []
 
-    results: list[dict[str, str]] = []
-    for idx, query_text in enumerate(query_terms):
-        query = quote_plus(query_text)
-        for source in PLATFORM_SOURCES:
-            url = source["base_url"].format(query=query)
-            if not _is_valid_url(url):
+    # Internshala links are generated strictly from predicted domain keyword mapping
+    # and returned in primary->secondary fallback order.
+    internshala_candidates = internshala_search_urls(domain, min_results=3)
+    for idx, item in enumerate(internshala_candidates):
+        url = item.get("apply_link") or item.get("url", "")
+        if not _is_valid_url(url):
+            continue
+        final.append(
+            {
+                "title": item.get("title", f"{domain} Intern"),
+                "platform": "Internshala",
+                "url": url,
+                "apply_link": url,
+                "reason": reason,
+                "score": base_score - (0.02 * idx),
+            }
+        )
+
+    # Keep additional platforms domain-consistent (no unrelated cluster fallbacks).
+    linkedin_url = f"https://www.linkedin.com/jobs/search/?keywords={quote_plus(f'{domain} Intern')}"
+    if _is_valid_url(linkedin_url):
+        final.append(
+            {
+                "title": f"{domain} Intern - LinkedIn",
+                "platform": "LinkedIn",
+                "url": linkedin_url,
+                "apply_link": linkedin_url,
+                "reason": reason,
+                "score": base_score - 0.08,
+            }
+        )
+    indeed_url = f"https://www.indeed.com/jobs?q={quote_plus(f'{domain} Intern')}"
+    if _is_valid_url(indeed_url):
+        final.append(
+            {
+                "title": f"{domain} Intern - Indeed",
+                "platform": "Indeed",
+                "url": indeed_url,
+                "apply_link": indeed_url,
+                "reason": reason,
+                "score": base_score - 0.10,
+            }
+        )
+
+    if len([row for row in final if row.get("platform") == "Internshala"]) < 3:
+        for item in internshala_search_urls(domain, min_results=3):
+            url = item.get("apply_link") or item.get("url", "")
+            if any(existing.get("url") == url for existing in final):
                 continue
-            results.append(
+            final.append(
                 {
-                    "title": f"{query_text.title()} - {source['name']}",
-                    "platform": source["name"],
+                    "title": item.get("title", f"{domain} Intern"),
+                    "platform": "Internshala",
                     "url": url,
-                    "reason": _opportunity_reason(domain, specialization, skills),
-                    "score": _opportunity_score(domain, tier, skills) - (0.03 * idx),
+                    "apply_link": url,
+                    "reason": reason,
+                    "score": base_score - 0.03,
                 }
             )
 
-    unique: dict[str, dict[str, str]] = {}
-    for item in results:
-        if item["url"] not in unique:
-            unique[item["url"]] = item
-
-    final = list(unique.values())
     final.sort(key=lambda x: x.get("score", 0.0), reverse=True)
-    if len(final) < 2:
-        fallback_titles = [
-            f"{domain} Intern",
-            f"{domain} Internship",
-            f"{domain_tokens[min(1, len(domain_tokens)-1)]} Internship",
-        ]
-        fallback = [
-            {
-                "title": f"{fallback_titles[0]} - LinkedIn",
-                "platform": "LinkedIn",
-                "url": f"https://www.linkedin.com/jobs/search/?keywords={quote_plus(fallback_titles[0])}",
-                "reason": _opportunity_reason(domain, specialization, skills),
-                "score": 0.75,
-            },
-            {
-                "title": f"{fallback_titles[1]} - Internshala",
-                "platform": "Internshala",
-                "url": f"https://internshala.com/internships/keywords-{quote_plus(fallback_titles[1])}",
-                "reason": _opportunity_reason(domain, specialization, skills),
-                "score": 0.73,
-            },
-            {
-                "title": f"{fallback_titles[2]} - LinkedIn",
-                "platform": "LinkedIn",
-                "url": f"https://www.linkedin.com/jobs/search/?keywords={quote_plus(fallback_titles[2])}",
-                "reason": _opportunity_reason(domain, specialization, skills),
-                "score": 0.72,
-            },
-        ]
-        for item in fallback:
-            if item["url"] not in unique:
-                unique[item["url"]] = item
-        final = list(unique.values())
-        final.sort(key=lambda x: x.get("score", 0.0), reverse=True)
-
-    final = final[:3]
+    final = final[:5]
     OPPORTUNITY_CACHE[cache_key] = (now, final)
     return final
 
@@ -2672,7 +3041,13 @@ def _build_report_payload(analysis: dict) -> dict:
         "trend": analysis.get("trend", {}),
         "reasoning": analysis.get("why", []),
         "skill_gap": analysis.get("skill_gap", {}),
+        "skill_analysis": analysis.get("skill_analysis", {}),
+        "matching_skills": analysis.get("matched_skills", []),
+        "missing_skills": analysis.get("missing_skills", []),
+        "score_components": analysis.get("score_components", {}),
+        "visual_analytics": analysis.get("visual_analytics", {}),
         "roadmap": analysis.get("roadmap", {}),
+        "career_roadmap": analysis.get("career_roadmap", {}),
         "improvements": analysis.get("improvements", {}),
         "opportunities": analysis.get("opportunities", []),
         "disclaimer": analysis.get("disclaimer", ""),
@@ -2690,107 +3065,148 @@ def _generate_pdf_report(payload: dict) -> bytes:
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
-    x = 50
-    y = height - 60
+    x = 44
+    y = height - 54
 
-    def draw_heading(text: str):
+    palette = {
+        "header_bg": colors.HexColor("#0f4c81"),
+        "section_bg": colors.HexColor("#e8f1ff"),
+        "text": colors.HexColor("#0f172a"),
+        "muted": colors.HexColor("#334155"),
+        "blue": colors.HexColor("#2563eb"),
+        "orange": colors.HexColor("#f59e0b"),
+        "green": colors.HexColor("#16a34a"),
+    }
+
+    def ensure_space(min_space: int = 76):
         nonlocal y
-        c.setFont("Helvetica-Bold", 14)
-        c.setFillColor(colors.HexColor("#0b2c4d"))
-        c.drawString(x, y, text)
-        y -= 18
+        if y < min_space:
+            c.showPage()
+            y = height - 54
 
-    def draw_text(text: str, size: int = 10, color="#1f2937"):
+    def section_header(title: str, marker_color):
+        nonlocal y
+        ensure_space(96)
+        c.setFillColor(palette["section_bg"])
+        c.roundRect(x, y - 18, width - (2 * x), 24, 6, stroke=0, fill=1)
+        c.setFillColor(marker_color)
+        c.circle(x + 10, y - 6, 4, stroke=0, fill=1)
+        c.setFillColor(palette["text"])
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(x + 20, y - 10, title)
+        y -= 30
+
+    def draw_text(text: str, size: int = 10, color=None):
         nonlocal y
         c.setFont("Helvetica", size)
-        c.setFillColor(colors.HexColor(color))
+        c.setFillColor(color or palette["muted"])
         for line in _wrap_lines(text):
+            ensure_space()
             c.drawString(x, y, line)
-            y -= 14
+            y -= 13
 
-    def draw_list(items: list[str]):
+    def draw_list(items: list[str], bullet_color=None):
         nonlocal y
+        c.setFont("Helvetica", 10)
         for item in items:
-            for line in _wrap_lines(f"- {item}"):
-                c.drawString(x, y, line)
-                y -= 14
+            ensure_space()
+            c.setFillColor(bullet_color or palette["muted"])
+            c.circle(x + 2, y + 3, 1.6, stroke=0, fill=1)
+            c.setFillColor(palette["muted"])
+            for line in _wrap_lines(item, width=88):
+                c.drawString(x + 10, y, line)
+                y -= 12
 
-    c.setFont("Helvetica-Bold", 18)
-    c.setFillColor(colors.HexColor("#0f4c81"))
-    c.drawString(x, y, "Career Intelligence Report")
-    y -= 24
+    def draw_metric_bar(label: str, value: int, color):
+        nonlocal y
+        ensure_space(92)
+        width_total = 260
+        c.setFillColor(palette["muted"])
+        c.setFont("Helvetica", 10)
+        c.drawString(x, y, f"{label}: {value}%")
+        y -= 10
+        c.setFillColor(colors.HexColor("#e2e8f0"))
+        c.roundRect(x, y, width_total, 10, 4, stroke=0, fill=1)
+        c.setFillColor(color)
+        c.roundRect(x, y, max(0, min(width_total, int((value / 100) * width_total))), 10, 4, stroke=0, fill=1)
+        y -= 18
 
-    draw_text("Professional assessment of resume readiness and internship alignment.")
-    y -= 6
+    generated_on = datetime.now().strftime("%B %d, %Y")
+    # Title page
+    c.setFillColor(palette["header_bg"])
+    c.rect(0, height - 210, width, 210, stroke=0, fill=1)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 26)
+    c.drawString(x, height - 110, "Career Intelligence Report")
+    c.setFont("Helvetica", 12)
+    c.drawString(x, height - 132, "AI Internship Recommendation System")
+    c.drawString(x, height - 150, "Generated Career Report")
+    c.setFont("Helvetica-Bold", 14)
+    c.drawString(x, height - 172, f"Recommended Domain: {payload.get('recommended_domain', 'Not available')}")
+    c.setFont("Helvetica", 11)
+    c.drawString(x, height - 190, f"Date Generated: {generated_on}")
+    c.showPage()
+    y = height - 54
 
-    draw_heading("Candidate Profile Summary")
     summary = payload["candidate_summary"]
-    draw_text(f"Education: {summary.get('education', 'Not provided')}")
+    skill_analysis = payload.get("skill_analysis", {})
+
+    section_header("Profile Summary", palette["header_bg"])
+    draw_text(f"Education: {summary.get('education', 'Not provided')}", color=palette["text"])
     draw_text(f"Orientation: {summary.get('orientation', 'General')}")
     draw_text(f"Specialization: {summary.get('specialization', 'Generalist')}")
-    draw_text(f"Maturity Level: {summary.get('maturity', 'Early Learner')}")
-    skills = summary.get("skills", [])
-    draw_text(f"Key Skills: {', '.join(skills[:10]) if skills else 'Not detected'}")
-    y -= 6
+    draw_text(f"Maturity: {summary.get('maturity', 'Early Learner')}")
+    draw_text("Skills: " + (", ".join(summary.get("skills", [])[:12]) or "Not detected"))
 
-    draw_heading("CV Readiness Score")
-    draw_text(f"Overall Score: {payload.get('cv_score', 0)}/100", size=12)
-    for label, value in payload.get("cv_breakdown", {}).items():
-        draw_text(f"{label}: {value}")
-    y -= 6
+    section_header("Skill Match Analysis", palette["blue"])
+    draw_text(
+        f"Skill Match Percentage: {skill_analysis.get('match_percentage', payload.get('match_score', 0))}%",
+        size=11,
+        color=palette["blue"],
+    )
+    draw_text(
+        f"Missing Skills: {skill_analysis.get('missing_skills_count', len(payload.get('missing_skills', [])))}",
+        size=11,
+        color=palette["orange"],
+    )
+    draw_text(
+        f"Recommended Domain: {payload.get('recommended_domain', '')}",
+        size=11,
+        color=palette["green"],
+    )
+    draw_metric_bar(
+        "Skill Match",
+        int(skill_analysis.get("match_percentage", payload.get("match_score", 0))),
+        palette["blue"],
+    )
+    draw_list(payload.get("matching_skills", [])[:6] or ["No direct matches identified yet."], bullet_color=palette["blue"])
+    draw_list(payload.get("missing_skills", [])[:8] or ["No critical missing skills."], bullet_color=palette["orange"])
 
-    draw_heading("Recommended Internship Domain")
-    draw_text(f"Primary Domain: {payload.get('recommended_domain', '')}")
-    secondary = payload.get("secondary_domain")
-    if secondary:
-        draw_text(f"Secondary Domain: {secondary}")
-    trend = payload.get("trend", {})
-    if trend:
-        draw_text(f"Market Trend: {trend.get('status', '')} - {trend.get('summary', '')}")
-    y -= 6
-
-    draw_heading("Decision Rationale")
-    draw_list(payload.get("reasoning", []))
-    y -= 6
-
-    draw_heading("Skill Gap & Development Roadmap")
+    section_header("Suggested Skills For Career Growth", palette["orange"])
     skill_gap = payload.get("skill_gap", {})
-    if skill_gap.get("message"):
-        draw_text(skill_gap["message"])
-    draw_text("Core Skills:")
+    draw_text(skill_gap.get("message", ""))
+    draw_text("Core Skills:", color=palette["text"])
     draw_list(skill_gap.get("core", []) or ["No core gaps identified."])
-    draw_text("Supporting Skills:")
-    draw_list(skill_gap.get("supporting", []) or ["No supporting gaps identified."])
-    draw_text("Advanced Skills:")
+    draw_text("Tools And Frameworks:", color=palette["text"])
+    draw_list(skill_gap.get("tools", skill_gap.get("supporting", [])) or ["No tooling gaps identified."])
+    draw_text("Advanced Skills:", color=palette["text"])
     draw_list(skill_gap.get("advanced", []) or ["No advanced gaps identified."])
+
+    section_header("Career Roadmap", palette["green"])
     roadmap = payload.get("roadmap", {})
-    if roadmap:
-        draw_text(f"Next Focus: {roadmap.get('what', '')}")
-        draw_text(f"Why It Matters: {roadmap.get('why', '')}")
-        draw_text(f"Employability Impact: {roadmap.get('how', '')}")
-    y -= 6
+    draw_text(f"Next Focus: {roadmap.get('what', '')}")
+    draw_text(f"Why It Matters: {roadmap.get('why', '')}")
+    draw_text(f"Employability Impact: {roadmap.get('how', '')}")
 
-    draw_heading("Resume Improvement Insights")
-    improvements = payload.get("improvements", {})
-    draw_text("Resume-Level:")
-    draw_list(improvements.get("resume_level", []) or ["No resume gaps detected."])
-    draw_text("Skill-Level:")
-    draw_list(improvements.get("skill_level", []) or ["No skill gaps detected."])
-    draw_text("Project-Level:")
-    draw_list(improvements.get("project_level", []) or ["No project gaps detected."])
-    y -= 6
-
-    draw_heading("Curated Internship Opportunities")
-    for opp in payload.get("opportunities", []):
-        draw_text(f"{opp.get('title', '')} ({opp.get('platform', '')})")
+    section_header("Internship Opportunities", palette["header_bg"])
+    for opp in payload.get("opportunities", [])[:8]:
+        draw_text(f"{opp.get('title', '')} ({opp.get('platform', '')})", color=palette["text"])
         if opp.get("reason"):
             draw_text(f"Reason: {opp['reason']}")
-        draw_text(f"Apply: {opp.get('url', '')}")
+        draw_text(f"Apply: {opp.get('url', '')}", color=palette["blue"])
         y -= 4
 
-    y -= 8
-    draw_text(payload.get("disclaimer", ""))
-
+    draw_text(payload.get("disclaimer", ""), size=9)
     c.showPage()
     c.save()
     buffer.seek(0)
@@ -3022,19 +3438,29 @@ def _generate_career_report_pdf(payload: dict) -> bytes:
         raise ResumeProcessingError("PDF report generation requires reportlab.") from exc
 
     payload = _sanitize_career_report_payload(payload)
+    user_skills_for_report = _extract_skills_from_input(payload.get("skills", ""))
+    semantic_gap = CAREER_ENGINE.skill_gap(payload.get("predicted_domain", ""), user_skills_for_report)
 
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
     width, height = letter
-    x = 50
+    x = 46
     y = height - 60
+    blue = colors.HexColor("#2563eb")
+    orange = colors.HexColor("#f59e0b")
+    green = colors.HexColor("#16a34a")
+    text_color = colors.HexColor("#1f2937")
 
-    def draw_heading(text: str):
+    def draw_heading(text: str, marker=colors.HexColor("#0f4c81")):
         nonlocal y
-        c.setFont("Helvetica-Bold", 14)
-        c.setFillColor(colors.HexColor("#0b2c4d"))
-        c.drawString(x, y, text)
-        y -= 18
+        c.setFillColor(colors.HexColor("#e8f1ff"))
+        c.roundRect(x, y - 18, width - (2 * x), 24, 6, stroke=0, fill=1)
+        c.setFillColor(marker)
+        c.circle(x + 10, y - 6, 4, stroke=0, fill=1)
+        c.setFont("Helvetica-Bold", 12)
+        c.setFillColor(text_color)
+        c.drawString(x + 20, y - 10, text)
+        y -= 30
 
     def draw_text(text: str, size: int = 10, color="#1f2937"):
         nonlocal y
@@ -3051,35 +3477,57 @@ def _generate_career_report_pdf(payload: dict) -> bytes:
                 c.drawString(x, y, line)
                 y -= 14
 
+    def draw_metric_bar(label: str, value: int, bar_color):
+        nonlocal y
+        ensure_space(84)
+        max_w = 250
+        c.setFillColor(text_color)
+        c.setFont("Helvetica", 10)
+        c.drawString(x, y, f"{label}: {value}%")
+        y -= 10
+        c.setFillColor(colors.HexColor("#e2e8f0"))
+        c.roundRect(x, y, max_w, 10, 4, stroke=0, fill=1)
+        c.setFillColor(bar_color)
+        c.roundRect(x, y, max(0, min(max_w, int((value / 100) * max_w))), 10, 4, stroke=0, fill=1)
+        y -= 18
+
     def ensure_space(min_space: int = 40):
         nonlocal y
         if y < min_space:
             c.showPage()
             y = height - 60
 
-    c.setFont("Helvetica-Bold", 18)
+    generated_on = datetime.now().strftime("%B %d, %Y")
     c.setFillColor(colors.HexColor("#0f4c81"))
-    c.drawString(x, y, "AI Internship Career Development Report")
-    y -= 24
-
-    draw_text("Personalized roadmap and skill development plan based on your profile.")
-    y -= 6
+    c.rect(0, height - 210, width, 210, stroke=0, fill=1)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 24)
+    c.drawString(x, height - 110, "AI Internship Career Report")
+    c.setFont("Helvetica", 12)
+    c.drawString(x, height - 132, "AI Internship Recommendation System")
+    c.drawString(x, height - 150, "Generated Career Report")
+    c.drawString(x, height - 168, f"Date Generated: {generated_on}")
+    c.showPage()
+    y = height - 60
 
     draw_heading("1. User Input")
     draw_text(f"Education: {payload.get('education', 'Profile-submitted education context')}")
     draw_text(f"Skills: {payload.get('skills', 'Profile-submitted technical skills')}")
     y -= 6
 
-    draw_heading("2. Predicted Internship Domain")
-    draw_text(payload.get("predicted_domain", "Software Engineer"))
+    draw_heading("2. Predicted Internship Domain", marker=green)
+    draw_text(payload.get("predicted_domain", "Software Engineer"), size=12, color="#16a34a")
     y -= 6
 
     draw_heading("3. Why This Recommendation Makes Sense")
     draw_list(payload.get("why", []))
     y -= 6
 
-    draw_heading("4. Skill Gap Analysis")
+    draw_heading("4. Skill Gap Analysis", marker=blue)
     skill_gap = payload.get("skill_gap", {})
+    draw_text(f"Skill Match Percentage: {semantic_gap.get('match_percentage', 0)}%", color="#2563eb")
+    draw_text(f"Missing Skills: {len(semantic_gap.get('missing_skills', []))}", color="#f59e0b")
+    draw_metric_bar("Skill Match", int(semantic_gap.get("match_percentage", 0)), blue)
     draw_text("Core Skills:")
     draw_list(skill_gap.get("core", []))
     draw_text("Tools & Frameworks:")
@@ -3141,7 +3589,7 @@ def _generate_career_report_pdf(payload: dict) -> bytes:
 
 def _analyze_from_insights(insights: ResumeInsights) -> dict:
     education = insights.education
-    standardized_skills = _standardize_skills(" ".join(insights.skills))
+    standardized_skills = _standardize_skills(", ".join(insights.skills))
     normalized_education = normalize_education(education)
     profile = _profile_intelligence(education, standardized_skills)
 
@@ -3153,31 +3601,41 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
         normalized_education,
     )
     domain = ranking[0]["domain"]
-    match_level = _qualitative_match(ranking[0]["final_score"])
     opportunities = _build_opportunities(domain, profile.experience_tier, profile.specialization, standardized_skills)
+    semantic_gap = CAREER_ENGINE.skill_gap(domain, standardized_skills)
+    match_percentage = int(semantic_gap.get("match_percentage", 0))
+    matching_skills = semantic_gap.get("matching_skills", [])
+    partial_matching_skills = semantic_gap.get("partial_matching_skills", [])
+    missing_skills = semantic_gap.get("missing_skills", [])
+    confidence_score = float(semantic_gap.get("confidence_score", ranking[0].get("final_score", 0.0)))
 
     why = _build_explanations(domain, standardized_skills, profile.education_level, ranking)
+    why.append(
+        f"Hybrid score used: keyword({ranking[0].get('skill_score', 0.0):.2f}) * 0.5 + "
+        f"embedding({ranking[0].get('embedding_score', 0.0):.2f}) * 0.3 + "
+        f"market({ranking[0].get('market_score', 0.0):.2f}) * 0.2."
+    )
     cluster_key = ranking[0].get("dominant_cluster") or _resolve_cluster_from_domain(domain)
     suggested_skills = _expand_skill_pathway(_domain_skill_map, domain, cluster_key, standardized_skills)
     skill_gap = _skill_gap_analysis(_domain_skill_map, domain, standardized_skills, cluster_key, suggested_skills)
-    roadmap = _career_roadmap(profile.experience_tier, profile.specialization, domain)
+    skill_gap["message"] = str(semantic_gap.get("summary", skill_gap.get("message", "")))
+    if not skill_gap.get("core"):
+        skill_gap["core"] = missing_skills[:3]
+    if not skill_gap.get("tools"):
+        skill_gap["tools"] = missing_skills[3:5]
+        skill_gap["supporting"] = missing_skills[3:5]
+    if not skill_gap.get("advanced"):
+        skill_gap["advanced"] = missing_skills[5:6]
     career_roadmap = _roadmap_from_suggested_skills(domain, suggested_skills, standardized_skills)
     roadmap = _roadmap_summary(domain, career_roadmap)
     reasoning = _reasoning_summary(domain, ranking, cluster_key)
-    contract = _validate_growth_contract(domain, reasoning, suggested_skills, career_roadmap)
-    domain = contract["recommended_domain"]
-    reasoning = contract["reasoning"]
-    suggested_skills = contract["suggested_skills"]
-    career_roadmap = contract["career_roadmap"]
-    skill_gap = _skill_gap_analysis(_domain_skill_map, domain, standardized_skills, cluster_key, suggested_skills)
-    roadmap = _roadmap_summary(domain, career_roadmap)
+
     top_domains = predict_top_domains_json(_model, normalized_education, " ".join(standardized_skills), top_n=3)
     multi_label = predict_multi_label_domains_json(
         _model, normalized_education, " ".join(standardized_skills), threshold=0.25, top_n=6
     )
-    skill_match = _skill_match_score(_domain_skill_map, domain, standardized_skills, top_n=15)
     readiness = _readiness_score(
-        skill_match_percent=skill_match["match_score"],
+        skill_match_percent=match_percentage,
         education_alignment=ranking[0]["edu_score"],
         has_projects=bool(insights.projects),
     )
@@ -3188,22 +3646,46 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
     cv_score, cv_breakdown = score_cv(
         insights,
         market_alignment=ranking[0]["market_score"],
-        skill_alignment=ranking[0]["skill_score"],
+        skill_alignment=max(ranking[0]["skill_score"], ranking[0].get("embedding_score", 0.0)),
     )
+
+    readiness_label = str(semantic_gap.get("readiness_level", "Developing"))
 
     return {
         "domain": domain,
         "recommended_domain": domain,
-        "match_level": match_level,
+        "recommended_domain_color": "#16a34a",
+        "match_level": _qualitative_match(ranking[0]["final_score"]),
         "why": why,
         "reasoning": reasoning,
         "suggested_skills": suggested_skills,
         "skill_gap": skill_gap,
         "skill_gaps": _flat_skill_gaps(skill_gap),
-        "match_score": skill_match["match_score"],
-        "matched_skills": skill_match["matched_skills"],
-        "missing_skills": skill_match["missing_skills"],
-        "match_summary": skill_match["summary"],
+        "match_score": match_percentage,
+        "matched_skills": matching_skills,
+        "partial_matching_skills": partial_matching_skills,
+        "missing_skills": missing_skills,
+        "confidence_score": confidence_score,
+        "match_summary": str(semantic_gap.get("summary", "")),
+        "skill_analysis": {
+            "total_required_skills": len(CAREER_ENGINE.domain_skill_map.get(domain, [])),
+            "matching_skills_count": len(matching_skills),
+            "partial_matching_skills_count": len(partial_matching_skills),
+            "missing_skills_count": len(missing_skills),
+            "match_percentage": match_percentage,
+            "readiness_level": readiness_label,
+        },
+        "visual_analytics": {
+            "skill_match_percentage": match_percentage,
+            "readiness_status": readiness_label,
+            "radar": [
+                min(100, int(round(ranking[0].get("skill_score", 0.0) * 100))),
+                min(100, int(round(ranking[0].get("embedding_score", 0.0) * 100))),
+                min(100, int(round(ranking[0].get("market_score", 0.0) * 100))),
+                min(100, cv_score),
+                min(100, readiness["readiness_score"]),
+            ],
+        },
         "readiness_score": readiness["readiness_score"],
         "evaluation_summary": readiness["evaluation_summary"],
         "roadmap": roadmap,
@@ -3237,6 +3719,12 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
         },
         "alternatives": [item["domain"] for item in ranking[1:]],
         "secondary_domain": ranking[1]["domain"] if len(ranking) > 1 else "",
+        "score_components": {
+            "keyword_match": ranking[0].get("skill_score", 0.0),
+            "embedding_similarity": ranking[0].get("embedding_score", 0.0),
+            "market_demand": ranking[0].get("market_score", 0.0),
+            "hybrid_domain_score": ranking[0].get("final_score", 0.0),
+        },
         "disclaimer": (
             "This platform provides AI-based recommendations and redirects users to official internship "
             "application pages. We do not host or modify job postings."
@@ -3598,59 +4086,150 @@ def api_resume_analysis():
         if not resume_text:
             raise ResumeProcessingError("Could not extract resume text from the submitted input.")
 
-        extracted_skills = _extract_skills_from_resume_text(resume_text) + manual_skills
-        extracted_skills = _unique_preserve(_normalize_skill_list(extracted_skills))
+        profile = build_structured_profile(resume_text, SKILL_KEYWORDS)
+        extracted_skills = profile.get("skills", []) if isinstance(profile.get("skills", []), list) else []
+        extracted_skills = _safe_unique(extracted_skills + _normalize_skill_list(manual_skills))
         if not extracted_skills:
-            extracted_skills = ["python", "problem solving", "communication"]
+            extracted_skills = _safe_unique(_extract_skills_from_resume_text(resume_text))
+        if not extracted_skills:
+            extracted_skills = ["python", "sql", "problem solving"]
+        profile["skills"] = extracted_skills
 
-        model_skills = extracted_skills if _has_dictionary_skill_match(extracted_skills) else []
-        top_domains = _predict_top_domains_from_input(model_skills, resume_text, top_n=3)
-        if len(top_domains) < 3:
-            classes = list(_model.named_steps["clf"].classes_)
-            for cls in classes:
-                if not any(row["domain"] == cls for row in top_domains):
-                    top_domains.append({"domain": cls, "confidence": 0.0})
-                if len(top_domains) >= 3:
-                    break
-        top_domains = top_domains[:3]
+        ranked_domains = CAREER_ENGINE.rank_domains(extracted_skills)
+        recommended_domain = CAREER_ENGINE.select_domain(extracted_skills)
+        semantic_gap = CAREER_ENGINE.skill_gap(recommended_domain, extracted_skills)
+        matching_skills = semantic_gap.get("matching_skills", [])
+        partial_matching_skills = semantic_gap.get("partial_matching_skills", [])
+        missing_skills = semantic_gap.get("missing_skills", [])
+        match_percentage = int(semantic_gap.get("match_percentage", 0))
+        raw_match_percentage = int(semantic_gap.get("raw_match_percentage", match_percentage))
+        readiness_level = str(semantic_gap.get("readiness_level", "Developing"))
+        confidence_score = float(semantic_gap.get("confidence_score", ranked_domains[0].get("final_score", 0.0) if ranked_domains else 0.0))
+        core_missing_skills = missing_skills[:4]
+        advanced_missing_skills = missing_skills[4:8]
+        skill_analysis = {
+            "total_required_skills": len(CAREER_ENGINE.domain_skill_map.get(recommended_domain, [])),
+            "matching_skills_count": len(matching_skills),
+            "partial_matching_skills_count": len(partial_matching_skills),
+            "missing_skills_count": len(missing_skills),
+            "match_percentage": match_percentage,
+            "raw_match_percentage": raw_match_percentage,
+            "readiness_level": readiness_level,
+        }
 
-        primary_domain = str(top_domains[0]["domain"])
-        confidence = float(top_domains[0]["confidence"])
-
-        skill_match_percentage, matched_skills, missing_skills, recommended_skills, flat_recommended = _domain_skill_match_breakdown(
-            primary_domain, extracted_skills
+        suggested_skills = _suggested_skills_for_domain(recommended_domain, extracted_skills)
+        career_roadmap = _career_roadmap_three_stage(
+            recommended_domain,
+            core_missing_skills if isinstance(core_missing_skills, list) else [],
+            advanced_missing_skills if isinstance(advanced_missing_skills, list) else [],
         )
-        if not matched_skills:
-            matched_skills = extracted_skills[:3]
-        if not missing_skills:
-            missing_skills = flat_recommended[:4] or ["system design basics", "project delivery", "testing"]
-        readiness_score = _internship_readiness_score(skill_match_percentage, confidence, extracted_skills)
-        suggestions, internship_links = _internship_suggestions(top_domains, extracted_skills, matched_skills, missing_skills)
-        roi_ranking = _skill_roi_ranking(flat_recommended[:10] or missing_skills[:10])
+        cv_score = _score_cv_from_profile(profile, recommended_domain)
+        internship_links = _internship_links_for_domain(recommended_domain)
+        domain_comparison = [
+            {
+                "domain": str(item["domain"]),
+                "skill_match_score": int(round(float(item["keyword_match_score"]) * 100)),
+                "embedding_similarity_score": int(round(float(item["embedding_similarity"]) * 100)),
+                "market_demand_score": int(round(float(item["market_score"]) * 100)),
+                "hybrid_domain_score": int(round(float(item["final_score"]) * 100)),
+            }
+            for item in ranked_domains[:5]
+        ]
+        overlap = matching_skills[:4]
+        projects = profile.get("projects", []) if isinstance(profile.get("projects", []), list) else []
+        if not projects:
+            projects = [f"{recommended_domain.lower()} mini project with measurable outcomes"]
+        if not isinstance(skill_analysis, dict) or not skill_analysis:
+            skill_analysis = {
+                "total_required_skills": 1,
+                "matching_skills_count": 0,
+                "missing_skills_count": 1,
+                "match_percentage": 0,
+                "readiness_level": "Developing",
+            }
+        resume_quality_score, resume_quality_feedback, resume_quality_details = _resume_quality_analyzer(
+            resume_text, extracted_skills, projects
+        )
+        project_strength_level, project_strength_score = _project_strength_analyzer(
+            projects, extracted_skills, resume_text
+        )
+        market_alignment_score = _market_alignment_score(recommended_domain, extracted_skills)
+        readiness_index, readiness_classification = _internship_readiness_index(
+            int(skill_analysis.get("match_percentage", 0)),
+            project_strength_score,
+            resume_quality_score,
+            market_alignment_score,
+        )
+        internship_recommendations = _internship_recommendations_with_match(
+            recommended_domain, extracted_skills, internship_links
+        )
+        career_trajectory = _career_trajectory_prediction(
+            recommended_domain, readiness_classification, project_strength_level
+        )
+        learning_summary = str(semantic_gap.get("summary", ""))
 
+        roadmap_list = _flatten_career_roadmap(career_roadmap)
         response = {
-            "extracted_skills": extracted_skills,
-            "top_domains": [
-                {"domain": item["domain"], "confidence": f"{float(item['confidence']) * 100:.2f}%"}
-                for item in top_domains
-            ],
-            "primary_domain": primary_domain,
-            "confidence": f"{confidence * 100:.2f}%",
-            "skill_match_percentage": f"{skill_match_percentage}%",
-            "matched_skills": matched_skills,
+            "internship_readiness_index": readiness_index,
+            "readiness_classification": readiness_classification,
+            "readiness_breakdown": {
+                "skill_match_score": int(skill_analysis.get("match_percentage", 0)),
+                "project_strength_score": project_strength_score,
+                "resume_quality_score": resume_quality_score,
+                "market_alignment_score": market_alignment_score,
+            },
+            "domain_comparison": domain_comparison,
+            "recommended_domain": recommended_domain,
+            "skill_match_percentage": match_percentage,
+            "domain_scores": ranked_domains[:5],
+            "skill_analysis": skill_analysis,
+            "matching_skills": matching_skills,
+            "partial_matching_skills": partial_matching_skills,
             "missing_skills": missing_skills,
-            "recommended_skills": recommended_skills,
-            "internship_readiness_score": f"{readiness_score}/100",
-            "learning_difficulty_level": _learning_difficulty(skill_match_percentage),
-            "salary_estimate": _salary_estimate_for_domain(primary_domain),
-            "career_growth_path": _career_growth_path_5y(primary_domain),
-            "skill_roi_ranking": roi_ranking,
-            "internship_suggestions": suggestions,
+            "confidence_score": confidence_score,
+            "learning_recommendation_summary": learning_summary,
+            "categorized_learning_recommendations": {
+                "core_missing_skills": core_missing_skills,
+                "advanced_missing_skills": advanced_missing_skills,
+            },
+            "profile": {
+                "education": profile.get("education", ""),
+                "skills": extracted_skills,
+                "projects": projects,
+            },
+            "resume_quality_feedback": resume_quality_feedback,
+            "resume_quality_details": resume_quality_details,
+            "project_strength_level": project_strength_level,
+            "career_trajectory": career_trajectory,
+            "resume_summary": _resume_summary(profile, recommended_domain),
+            "extracted_skills": extracted_skills,
+            "cv_score": cv_score,
+            "domain_skill_overlap": overlap,
+            "suggested_skills": suggested_skills,
+            "career_roadmap": career_roadmap,
+            "internship_recommendations": internship_recommendations,
             "internship_links": internship_links,
-            "probability_breakdown": [
-                {"domain": item["domain"], "probability": float(item["confidence"])}
-                for item in top_domains
-            ],
+            "structured_response": {
+                "recommended_domain": recommended_domain,
+                "skill_match_percentage": match_percentage,
+                "confidence_score": confidence_score,
+                "matching_skills": matching_skills,
+                "missing_skills": missing_skills,
+                "suggested_skills": suggested_skills,
+                "readiness": readiness_level,
+                "career_roadmap": roadmap_list,
+            },
+            "visual_analytics": {
+                "skill_match_percentage": match_percentage,
+                "readiness_status": skill_analysis.get("readiness_level", "Developing"),
+                "radar": [
+                    int(round(float(ranked_domains[0]["keyword_match_score"]) * 100)) if ranked_domains else 0,
+                    int(round(float(ranked_domains[0]["embedding_similarity"]) * 100)) if ranked_domains else 0,
+                    int(round(float(ranked_domains[0]["market_score"]) * 100)) if ranked_domains else 0,
+                    resume_quality_score,
+                    readiness_index,
+                ],
+            },
         }
         return jsonify(response)
     except ResumeProcessingError as exc:
