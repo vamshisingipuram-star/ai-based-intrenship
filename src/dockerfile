@@ -1,0 +1,71 @@
+# ============================================================================
+# STEP 1: CHOOSE BASE IMAGE
+# ============================================================================
+# Use official Python runtime as base image
+# 3.11-slim: Lightweight Python 3.11 image without extra packages
+# This keeps the final image size small
+FROM python:3.11-slim
+
+# ============================================================================
+# STEP 2: SET METADATA AND WORKING DIRECTORY
+# ============================================================================
+# Set labels for documentation
+LABEL maintainer="vamshisingipuram@gmail.com"
+LABEL description="AI-based Career Recommendation System with Resume Intelligence"
+
+# Set the working directory in the container
+# All subsequent commands will run from this directory
+WORKDIR /app
+
+# ============================================================================
+# STEP 3: INSTALL SYSTEM DEPENDENCIES (if needed)
+# ============================================================================
+# Update package manager and install any system-level dependencies
+# tesseract-ocr: Required for OCR in resume processing
+# libsm6, libxext6: Required for OpenCV image processing
+RUN apt-get update && apt-get install -y \
+    tesseract-ocr \
+    libsm6 \
+    libxext6 \
+    && rm -rf /var/lib/apt/lists/*
+
+# ============================================================================
+# STEP 4: COPY REQUIREMENTS AND INSTALL PYTHON DEPENDENCIES
+# ============================================================================
+# Copy requirements.txt from your local machine to the container
+# Do this BEFORE copying the entire app for better Docker layer caching
+COPY requirements.txt .
+
+# Install Python packages from requirements.txt
+# --no-cache-dir: Reduces image size by not caching pip packages
+RUN pip install --no-cache-dir -r requirements.txt
+
+# ============================================================================
+# STEP 5: COPY APPLICATION CODE
+# ============================================================================
+# Copy the entire application code to the container
+# Current structure: data/, src/, static/, templates/, etc.
+COPY . .
+
+# ============================================================================
+# STEP 6: EXPOSE PORT
+# ============================================================================
+# Expose port 5000 (Flask default port)
+# This tells Docker that the container listens on port 5000
+# Note: This doesn't publish the port - you need -p flag when running
+EXPOSE 5000
+
+# ============================================================================
+# STEP 7: SET ENVIRONMENT VARIABLES
+# ============================================================================
+# Set Flask environment to production
+ENV FLASK_ENV=production
+# Set Flask app entry point
+ENV FLASK_APP=src/app.py
+
+# ============================================================================
+# STEP 8: DEFINE STARTUP COMMAND
+# ============================================================================
+# CMD: Default command to run when container starts
+# Replace 'your-app-host' with your app's actual hostname if deployed
+CMD ["python", "-m", "flask", "run", "--host=0.0.0.0"]

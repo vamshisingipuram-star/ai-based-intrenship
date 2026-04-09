@@ -42,6 +42,7 @@ try:
         internship_search_links,
         normalize_skill_list as ci_normalize_skill_list,
         normalize_skill_text as ci_normalize_skill_text,
+        progressive_skill_recommendations,
     )
 except ModuleNotFoundError:
     # Support package-style imports (e.g., `from src.app import app`).
@@ -71,6 +72,7 @@ except ModuleNotFoundError:
         internship_search_links,
         normalize_skill_list as ci_normalize_skill_list,
         normalize_skill_text as ci_normalize_skill_text,
+        progressive_skill_recommendations,
     )
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -3603,6 +3605,7 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
     domain = ranking[0]["domain"]
     opportunities = _build_opportunities(domain, profile.experience_tier, profile.specialization, standardized_skills)
     semantic_gap = CAREER_ENGINE.skill_gap(domain, standardized_skills)
+    progression_recommendation = progressive_skill_recommendations(domain, standardized_skills)
     match_percentage = int(semantic_gap.get("match_percentage", 0))
     matching_skills = semantic_gap.get("matching_skills", [])
     partial_matching_skills = semantic_gap.get("partial_matching_skills", [])
@@ -3611,9 +3614,12 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
 
     why = _build_explanations(domain, standardized_skills, profile.education_level, ranking)
     why.append(
-        f"Hybrid score used: keyword({ranking[0].get('skill_score', 0.0):.2f}) * 0.5 + "
-        f"embedding({ranking[0].get('embedding_score', 0.0):.2f}) * 0.3 + "
-        f"market({ranking[0].get('market_score', 0.0):.2f}) * 0.2."
+        f"Hybrid score used: keyword({ranking[0].get('skill_score', 0.0):.2f}) * 0.25 + "
+        f"embedding({ranking[0].get('embedding_score', 0.0):.2f}) * 0.25 + "
+        f"core coverage({ranking[0].get('core_coverage_ratio', 0.0):.2f}) * 0.20 + "
+        f"skill focus({ranking[0].get('focus_score', 0.0):.2f}) * 0.10 + "
+        f"direct overlap({ranking[0].get('direct_overlap_score', 0.0):.2f}) * 0.15 + "
+        f"market({ranking[0].get('market_score', 0.0):.2f}) * 0.05."
     )
     cluster_key = ranking[0].get("dominant_cluster") or _resolve_cluster_from_domain(domain)
     suggested_skills = _expand_skill_pathway(_domain_skill_map, domain, cluster_key, standardized_skills)
@@ -3654,11 +3660,14 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
     return {
         "domain": domain,
         "recommended_domain": domain,
+        "user_level": progression_recommendation.get("user_level", profile.experience_tier),
         "recommended_domain_color": "#16a34a",
         "match_level": _qualitative_match(ranking[0]["final_score"]),
         "why": why,
         "reasoning": reasoning,
         "suggested_skills": suggested_skills,
+        "recommended_skills": progression_recommendation.get("recommended_skills", []),
+        "advanced_skills": progression_recommendation.get("advanced_skills", []),
         "skill_gap": skill_gap,
         "skill_gaps": _flat_skill_gaps(skill_gap),
         "match_score": match_percentage,
@@ -3690,6 +3699,7 @@ def _analyze_from_insights(insights: ResumeInsights) -> dict:
         "evaluation_summary": readiness["evaluation_summary"],
         "roadmap": roadmap,
         "career_roadmap": career_roadmap,
+        "career_path_next_steps": progression_recommendation.get("career_path_next_steps", []),
         "top_domains": top_domains["top_domains"],
         "ranked_domains": multi_label["ranked_domains"],
         "mentor": mentor,
@@ -4098,6 +4108,7 @@ def api_resume_analysis():
         ranked_domains = CAREER_ENGINE.rank_domains(extracted_skills)
         recommended_domain = CAREER_ENGINE.select_domain(extracted_skills)
         semantic_gap = CAREER_ENGINE.skill_gap(recommended_domain, extracted_skills)
+        progression_recommendation = progressive_skill_recommendations(recommended_domain, extracted_skills)
         matching_skills = semantic_gap.get("matching_skills", [])
         partial_matching_skills = semantic_gap.get("partial_matching_skills", [])
         missing_skills = semantic_gap.get("missing_skills", [])
@@ -4180,12 +4191,15 @@ def api_resume_analysis():
             },
             "domain_comparison": domain_comparison,
             "recommended_domain": recommended_domain,
+            "user_level": progression_recommendation.get("user_level", readiness_level),
             "skill_match_percentage": match_percentage,
             "domain_scores": ranked_domains[:5],
             "skill_analysis": skill_analysis,
             "matching_skills": matching_skills,
             "partial_matching_skills": partial_matching_skills,
             "missing_skills": missing_skills,
+            "recommended_skills": progression_recommendation.get("recommended_skills", []),
+            "advanced_skills": progression_recommendation.get("advanced_skills", []),
             "confidence_score": confidence_score,
             "learning_recommendation_summary": learning_summary,
             "categorized_learning_recommendations": {
@@ -4207,17 +4221,19 @@ def api_resume_analysis():
             "domain_skill_overlap": overlap,
             "suggested_skills": suggested_skills,
             "career_roadmap": career_roadmap,
+            "career_path_next_steps": progression_recommendation.get("career_path_next_steps", []),
             "internship_recommendations": internship_recommendations,
             "internship_links": internship_links,
             "structured_response": {
                 "recommended_domain": recommended_domain,
+                "user_level": progression_recommendation.get("user_level", readiness_level),
                 "skill_match_percentage": match_percentage,
                 "confidence_score": confidence_score,
                 "matching_skills": matching_skills,
                 "missing_skills": missing_skills,
-                "suggested_skills": suggested_skills,
-                "readiness": readiness_level,
-                "career_roadmap": roadmap_list,
+                "recommended_skills": progression_recommendation.get("recommended_skills", []),
+                "advanced_skills": progression_recommendation.get("advanced_skills", []),
+                "career_path_next_steps": progression_recommendation.get("career_path_next_steps", roadmap_list),
             },
             "visual_analytics": {
                 "skill_match_percentage": match_percentage,

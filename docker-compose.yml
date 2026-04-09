@@ -1,0 +1,43 @@
+# ============================================================================
+# DOCKER COMPOSE CONFIGURATION
+# ============================================================================
+# This file defines how to build and run your application with Docker
+# Much easier than writing long docker commands!
+
+version: '3.8'
+
+services:
+  # Service name: 'career-app'
+  career-app:
+    # Build the image from Dockerfile in src directory
+    build:
+      context: .
+      dockerfile: src/dockerfile
+    
+    # Container name (optional but useful for reference)
+    container_name: career-recommendation-app
+    
+    # Port mapping: HOST:CONTAINER
+    # Access the app at http://localhost:5000
+    ports:
+      - "5000:5000"
+    
+    # Environment variables
+    environment:
+      - FLASK_ENV=production
+      - FLASK_APP=src/app.py
+    
+    # Volume mounting (optional - for development with hot reload)
+    # Uncomment if you want changes to reflect without rebuilding
+    # volumes:
+    #   - .:/app
+    
+    # Restart policy
+    restart: unless-stopped
+    
+    # Resource limits (optional)
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: '1'
+    #       memory: 2G
